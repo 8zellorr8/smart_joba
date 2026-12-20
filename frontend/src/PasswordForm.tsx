@@ -5,6 +5,7 @@ import type { Session } from "./api";
 import { accountsApi } from "./accounts-api";
 import { pw } from "./locales/accounts.kk";
 import { Icon } from "./icons";
+import "./accounts.css";
 
 const MIN_LENGTH = 10;
 

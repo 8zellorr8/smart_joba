@@ -21,6 +21,15 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+.accounts-page td .accounts-actions .button {
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+.accounts-page .status-badge {
+  white-space: nowrap;
+}
 .accounts-email {
   display: block;
   color: var(--ui-muted);
@@ -31,6 +40,76 @@
   min-height: 44px;
   min-width: min(100%, 260px);
 }
+/* The password form also renders on the forced-change screen, outside any portal page. */
 .password-form {
   max-width: 520px;
+  padding: 24px;
+  text-align: start;
+}
+.password-form fieldset {
+  display: grid;
+  gap: 18px;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.password-form label {
+  display: grid;
+  gap: 8px;
+  font-weight: 600;
+}
+.password-form input {
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.password-form .journal-note {
+  margin: 0;
+}
+.password-form .button-primary {
+  justify-self: start;
+}
+.password-required {
+  width: min(100%, 520px);
+  display: grid;
+  gap: 16px;
+  text-align: start;
+}
+.password-required h1 {
+  font-size: clamp(1.75rem, 6vw, 2.25rem);
+  line-height: 1.2;
+  margin: 0;
+}
+.password-required > .button {
+  justify-self: start;
+}
+/* Phones: one card per account instead of a squeezed four-column table. */
+@media (max-width: 720px) {
+  .accounts-page table,
+  .accounts-page tbody,
+  .accounts-page tr,
+  .accounts-page th,
+  .accounts-page td {
+    display: block;
+    width: 100%;
+  }
+  .accounts-page .table-scroll table {
+    min-width: 0;
+  }
+  .accounts-page thead {
+    display: none;
+  }
+  .accounts-page tbody tr {
+    padding: 14px 0;
+    border-bottom: 1px solid var(--ui-border);
+  }
+  .accounts-page tbody :is(th, td) {
+    padding: 4px 0;
+    border: 0;
+  }
 }
