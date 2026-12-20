@@ -3,12 +3,12 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert
 
 from ..infrastructure.models import AuditEvent, AuthSession, LoginThrottle, RoleGrant, Scope, User
 from ..infrastructure.journal_models import StudentAccountBinding
-from ..infrastructure.security import DUMMY_HASH, PASSWORDS, token_hash
+from ..infrastructure.security import DUMMY_HASH, PASSWORDS, password_problem, token_hash
 
 
 class ApiError(Exception):
@@ -37,16 +37,60 @@ class AuthService:
     def user_dto(self, db, user: User) -> dict:
         grants = [{k: v for k, v in grant.items() if k != "can_publish"} for grant in self.grants(db, user.id)]
         return {"id": str(user.id), "email": user.email, "display_name": user.display_name,
-                "home_scope_id": str(user.home_scope_id), "grants": grants}
+                "home_scope_id": str(user.home_scope_id), "grants": grants,
+                "must_change_password": user.must_change_password}
 
-    def resolve(self, db, token: str | None) -> User | None:
+    def resolve(self, db, token: str | None, *, allow_password_change: bool = False) -> User | None:
+        """Every service authenticates here, so a pending temporary password blocks all of them."""
         if not token or len(token) > 128:
             return None
         session = db.scalar(select(AuthSession).where(AuthSession.token_hash == token_hash(token), AuthSession.revoked_at.is_(None), AuthSession.expires_at > datetime.now(UTC)))
         if session is None:
             return None
         user = db.get(User, session.user_id)
-        return user if user is not None and user.is_active else None
+        if user is None or not user.is_active:
+            return None
+        if user.must_change_password and not allow_password_change:
+            raise ApiError("PASSWORD_CHANGE_REQUIRED", 403)
+        return user
+
+    @staticmethod
+    def revoke_sessions(db, user_id, now, keep_token: str | None = None):
+        condition = [AuthSession.user_id == user_id, AuthSession.revoked_at.is_(None)]
+        if keep_token:
+            condition.append(AuthSession.token_hash != token_hash(keep_token))
+        db.execute(update(AuthSession).where(*condition).values(revoked_at=now))
+
+    def change_password(self, token: str | None, current: str, new: str, ip: str, request_id: str):
+        now, failure, result = datetime.now(UTC), None, None
+        with self.session_factory.begin() as db:
+            user = self.resolve(db, token, allow_password_change=True)
+            if user is None:
+                raise ApiError("AUTH_REQUIRED", 401)
+            user = db.scalar(select(User).where(User.id == user.id).with_for_update().execution_options(populate_existing=True))
+            problem = password_problem(new, user.email)
+            if problem:
+                raise ApiError(problem, 422)
+            # A stolen session must not allow unlimited guessing of the current password.
+            retry_after = self._reserve_attempt(db, user.email, ip, now)
+            if retry_after:
+                audit(db, "auth.password_change", "rate_limited", request_id, user.id)
+                failure = ApiError("AUTH_RATE_LIMITED", 429, {"retry_after": retry_after})
+            elif not PASSWORDS.verify(current, user.password_hash):
+                audit(db, "auth.password_change", "denied", request_id, user.id)
+                failure = ApiError("PASSWORD_CURRENT_INVALID", 422)
+            elif PASSWORDS.verify(new, user.password_hash):
+                failure = ApiError("PASSWORD_UNCHANGED", 422)
+            else:
+                user.password_hash, user.must_change_password = PASSWORDS.hash(new), False
+                db.execute(delete(LoginThrottle).where(LoginThrottle.key == self._bucket("account:" + user.email)))
+                self.revoke_sessions(db, user.id, now, keep_token=token)
+                audit(db, "auth.password_change", "success", request_id, user.id)
+                result = self.user_dto(db, user)
+        # Raised after commit so the reserved attempt and the audit row persist.
+        if failure:
+            raise failure
+        return result
 
     def _bucket(self, label: str) -> str:
         return hmac.new(self.settings.app_secret.encode(), label.encode(), hashlib.sha256).hexdigest()

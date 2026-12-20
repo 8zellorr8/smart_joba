@@ -22,6 +22,7 @@ class UserDTO(BaseModel):
     display_name: str
     home_scope_id: UUID
     grants: list[GrantDTO]
+    must_change_password: bool = False
 
 
 class SessionDTO(BaseModel):

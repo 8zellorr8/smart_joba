@@ -10,6 +10,22 @@ PASSWORDS = PasswordHash.recommended()
 DUMMY_HASH = PASSWORDS.hash(secrets.token_urlsafe(32))
 
 
+MIN_PASSWORD_LENGTH = 10
+
+
+def temporary_password() -> str:
+    # 96 random bits; shown once to the issuer and replaced by the user at first sign-in.
+    return secrets.token_urlsafe(12)
+
+
+def password_problem(password: str, email: str) -> str | None:
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return "PASSWORD_TOO_SHORT"
+    if password.strip().casefold() in {email.casefold(), email.split("@")[0].casefold()}:
+        return "PASSWORD_WEAK"
+    return None
+
+
 def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
