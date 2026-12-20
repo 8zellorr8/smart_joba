@@ -82,5 +82,16 @@ jobs:
           exit 1
       - name: Demo accounts were seeded
         run: docker compose run --rm --no-deps migrate test -s .local/accounts.json
+      - name: Backup restores into an empty database
+        run: |
+          for i in $(seq 1 30); do ls backups/oqujol-*.dump >/dev/null 2>&1 && break; sleep 2; done
+          dump=$(ls backups/oqujol-*.dump | head -1)
+          docker compose exec -T backup createdb restore_check
+          docker compose exec -T backup pg_restore --no-owner -d restore_check "/backups/$(basename "$dump")"
+          count() { docker compose exec -T backup psql -At -d "$1" -c "select count(*) from information_schema.tables where table_schema='public'"; }
+          test "$(count smart_joba)" = "$(count restore_check)"
+          test "$(count restore_check)" -gt 40
+      - name: API writes request logs
+        run: docker compose logs api | grep -q "request id=.* path=/api/health status=200"
       - if: always()
         run: docker compose down -v
