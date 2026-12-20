@@ -139,3 +139,10 @@ def test_operator_cli_creates_scope_and_staff_account(app, capsys, monkeypatch):
     assert client.get("/api/auth/session").json()["user"] is None
     with app.state.session_factory() as db:
         assert db.scalar(select(User.must_change_password).where(User.email == "operator.admin@example.test")) is True
+
+
+def test_portal_sections_serve_the_app_and_unknown_paths_do_not(client):
+    # The frontend may not be built in CI's backend job: both outcomes prove the route is the app shell.
+    assert client.get("/courses").status_code == client.get("/").status_code
+    assert client.get("/not-a-section").status_code == 404
+    assert client.get("/api/not-a-route").status_code == 404

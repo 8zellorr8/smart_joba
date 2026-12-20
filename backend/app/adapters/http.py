@@ -50,6 +50,9 @@ from ..infrastructure.security import sign_csrf, valid_csrf
 SESSION_COOKIE = "smart_joba_session"
 CSRF_COOKIE = "smart_joba_csrf"
 log = logging.getLogger("oqujol.api")
+# Keep in sync with viewPaths in frontend/src/routes.ts.
+SPA_PAGES = frozenset({"subjects", "courses", "journal-setup", "journals", "study-profile", "import", "calendar",
+                       "editor", "planning", "versions", "publications", "accounts", "password"})
 
 
 class LoginBody(BaseModel):
@@ -263,5 +266,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (dist / "index.html").is_file():
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
         return JSONResponse({"status": "frontend_not_built", "stage": 6}, status_code=503)
+
+    @app.get("/{page}", include_in_schema=False)
+    def portal_page(page: str):
+        # Direct links and refreshes of portal sections serve the same single-page app.
+        if page not in SPA_PAGES:
+            raise HTTPException(status_code=404)
+        return index()
 
     return app

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -25,6 +26,14 @@ import { SubjectsPage, subjectsLabel } from "./SubjectOverview";
 import { portal } from "./locales/portal.kk";
 import { jm } from "./locales/journal.kk";
 import type { LessonSummary } from "./lesson-api";
+import { PasswordForm } from "./PasswordForm";
+import { am, pw } from "./locales/accounts.kk";
+import { PageHeading } from "./ui/PageHeading";
+import { cleanParams, parseRoute, routeUrl, viewAllowed } from "./routes";
+import type { Route, View } from "./routes";
+const AccountsPage = lazy(() =>
+  import("./AccountsPage").then((module) => ({ default: module.AccountsPage })),
+);
 const CoursesPage = lazy(() =>
   import("./CoursesPage").then((module) => ({ default: module.CoursesPage })),
 );
@@ -40,7 +49,7 @@ const JournalReadPage = lazy(() =>
   })),
 );
 
-type Screen = "loading" | "login" | "workspace" | "error";
+type Screen = "loading" | "login" | "password" | "workspace" | "error";
 const roleNames: Record<Role, string> = {
   admin: t.roleAdmin,
   scheduler: t.roleScheduler,
@@ -320,6 +329,7 @@ function WorkspaceScreen({
   error,
   csrfToken,
   onExpired,
+  onSessionChanged,
 }: {
   user: User;
   workspace: Workspace;
@@ -328,62 +338,75 @@ function WorkspaceScreen({
   error: string;
   csrfToken: string;
   onExpired: () => void;
+  onSessionChanged: (session: Session) => void;
 }) {
-  const [view, setViewState] = useState<
-    | "overview"
-    | "subjects"
-    | "courses"
-    | "journal-setup"
-    | "journals"
-    | "study-profile"
-    | "import"
-    | "calendar"
-    | "editor"
-    | "planning"
-    | "versions"
-    | "publications"
-  >("overview");
-  const [publicationFocus, setPublicationFocus] = useState<string>();
-  const [publicationGroup, setPublicationGroup] = useState("");
-  const [publicationDate, setPublicationDate] = useState<string>();
-  const [journalDate, setJournalDate] = useState("");
-  const [taskFocus, setTaskFocus] = useState<{
-    course: string;
-    task: string;
-    submission: string;
-  }>();
-  const [lessonFocus, setLessonFocus] = useState<{
-    journal: string;
-    lesson?: string;
-    event?: LessonSummary;
-  }>();
+  const home: Route = { view: "overview", params: {} };
+  const [route, setRoute] = useState<Route>(() => {
+    const requested = parseRoute();
+    return viewAllowed(requested.view, workspace) ? requested : home;
+  });
+  // Bumped on every navigation so the opened page remounts with its URL parameters.
+  const [visit, setVisit] = useState(0);
+  // An agenda event is not serializable into the URL; it only survives in-app navigation.
+  const agendaEvent = useRef<{ journal: string; event: LessonSummary }>(
+    undefined,
+  );
+  const view = route.view;
+  const params = route.params;
   const [planningDirty, setPlanningDirty] = useState(false);
   const navigationDialog = useRef<HTMLDialogElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [subjectFocus, setSubjectFocus] = useState("");
-  const [subjectVisit, setSubjectVisit] = useState(0);
-  function setView(next: typeof view) {
-    if (
+  function leaveBlocked() {
+    return (
       (view === "planning" ||
         view === "versions" ||
         view === "journal-setup" ||
         view === "journals" ||
-        view === "courses") &&
-      next !== view &&
+        view === "courses" ||
+        view === "accounts") &&
       planningDirty &&
       !window.confirm(pm.leaveDirty)
-    )
-      return;
-    if (next !== view) setPlanningDirty(false);
-    if (next === "courses") setTaskFocus(undefined);
-    if (next === "journals") setJournalDate("");
-    if (next === "journals") setLessonFocus(undefined);
-    setViewState(next);
+    );
+  }
+  function show(target: Route) {
+    setPlanningDirty(false);
+    setRoute(target);
+    setVisit((value) => value + 1);
     if (navigationDialog.current?.open) navigationDialog.current.close();
     requestAnimationFrame(() => document.getElementById("main")?.focus());
   }
-  const [editorDraftId, setEditorDraftId] = useState<string | undefined>();
-  const [versionFocus, setVersionFocus] = useState<string | undefined>();
+  function setView(
+    next: View,
+    nextParams: Record<string, string | undefined> = {},
+  ) {
+    if (leaveBlocked()) return;
+    const target = { view: next, params: cleanParams(nextParams) };
+    window.history.pushState(null, "", routeUrl(target));
+    show(target);
+  }
+  // A selection inside a page updates the address without remounting the page.
+  function updateParams(next: Record<string, string | undefined>) {
+    const target = { view, params: cleanParams({ ...params, ...next }) };
+    window.history.replaceState(null, "", routeUrl(target));
+    setRoute(target);
+  }
+  const latest = useRef({ route, leaveBlocked, workspace, show });
+  latest.current = { route, leaveBlocked, workspace, show };
+  useEffect(() => {
+    // An unknown or unavailable requested section is replaced by the home page.
+    window.history.replaceState(null, "", routeUrl(latest.current.route));
+    function onPop() {
+      const now = latest.current;
+      if (now.leaveBlocked()) {
+        window.history.pushState(null, "", routeUrl(now.route));
+        return;
+      }
+      const next = parseRoute();
+      now.show(viewAllowed(next.view, now.workspace) ? next : home);
+    }
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
   const activeRoles = workspace.role_codes;
   const isReader =
     activeRoles.length > 0 &&
@@ -469,6 +492,16 @@ function WorkspaceScreen({
               >
                 <Icon name="book" size={20} />
                 {jm.setup}
+              </button>
+            )}
+            {workspace.permissions.includes("accounts.prepare") && (
+              <button
+                className="import-nav"
+                aria-current={view === "accounts" ? "page" : undefined}
+                onClick={() => setView("accounts")}
+              >
+                <Icon name="user" size={20} />
+                {am.nav}
               </button>
             )}
             {canReadCalendar && (
@@ -604,16 +637,7 @@ function WorkspaceScreen({
             <button
               className="button button-quiet workbench-logout"
               onClick={() => {
-                if (
-                  (view === "planning" ||
-                    view === "versions" ||
-                    view === "journal-setup" ||
-                    view === "journals" ||
-                    view === "courses") &&
-                  planningDirty &&
-                  !window.confirm(pm.leaveDirty)
-                )
-                  return;
+                if (leaveBlocked()) return;
                 void onLogout();
               }}
               disabled={busy}
@@ -640,11 +664,7 @@ function WorkspaceScreen({
               <>
                 <button
                   aria-current={view === "subjects" ? "page" : undefined}
-                  onClick={() => {
-                    setSubjectFocus("");
-                    setSubjectVisit((value) => value + 1);
-                    setView("subjects");
-                  }}
+                  onClick={() => setView("subjects")}
                 >
                   <Icon name="layers" size={20} />
                   {subjectsLabel(workspace)}
@@ -705,255 +725,291 @@ function WorkspaceScreen({
               {error}
             </p>
           )}
-          {view === "courses" ? (
-            <Suspense fallback={<p role="status">{jm.loading}</p>}>
-              <CoursesPage
-                scope={workspace.scope.id}
-                initialFocus={taskFocus}
-                csrfToken={csrfToken}
-                onExpired={onExpired}
-                onDirtyChange={setPlanningDirty}
-              />
-            </Suspense>
-          ) : view === "journal-setup" ? (
-            <Suspense fallback={<p role="status">{jm.loading}</p>}>
-              <JournalSetupPage
-                key={workspace.scope.id}
-                scope={workspace.scope.id}
-                csrfToken={csrfToken}
-                onExpired={onExpired}
-                onDirtyChange={setPlanningDirty}
-              />
-            </Suspense>
-          ) : view === "journals" || view === "study-profile" ? (
-            <Suspense fallback={<p role="status">{jm.loading}</p>}>
-              <JournalReadPage
-                scope={workspace.scope.id}
-                personal={view === "study-profile"}
-                initialDate={journalDate}
-                initialJournalId={lessonFocus?.journal}
-                initialLessonId={lessonFocus?.lesson}
-                initialEvent={lessonFocus?.event}
-                onSchedule={() => {
-                  setPublicationFocus(undefined);
-                  setPublicationGroup("");
-                  setPublicationDate(undefined);
-                  setView("publications");
-                }}
-                onExpired={onExpired}
-                csrfToken={csrfToken}
-                onDirtyChange={setPlanningDirty}
-              />
-            </Suspense>
-          ) : view === "subjects" ? (
-            <SubjectsPage
-              key={subjectVisit}
-              workspace={workspace}
-              onExpired={onExpired}
-              initialSubjectKey={subjectFocus}
-              onOpenPublication={(id, date, group) => {
-                setPublicationGroup(group);
-                setPublicationFocus(id);
-                setPublicationDate(date);
-                setView("publications");
-              }}
-            />
-          ) : view === "versions" ? (
-            <VersionsPage
-              initialVersionId={versionFocus}
-              onSelectedVersion={setVersionFocus}
-              scope={workspace.scope.id}
-              userId={user.id}
-              csrfToken={csrfToken}
-              canSubmit={workspace.permissions.includes("draft.submit")}
-              canApprove={workspace.permissions.includes("draft.approve")}
-              canReject={workspace.permissions.includes("draft.reject")}
-              canPublish={workspace.permissions.includes("draft.publish")}
-              canEdit={workspace.permissions.includes("draft.edit")}
-              onExpired={onExpired}
-              onDirtyChange={setPlanningDirty}
-              onOpenDraft={(id) => {
-                setEditorDraftId(id);
-                setView("editor");
-              }}
-            />
-          ) : view === "publications" ? (
-            <PublicationsPage
-              initialMode="week"
-              initialPublicationId={publicationFocus}
-              initialDate={publicationDate}
-              initialResourceId={publicationGroup}
-              scope={workspace.scope.id}
-              onExpired={onExpired}
-            />
-          ) : view === "planning" ? (
-            <PlanningPage
-              onDirtyChange={setPlanningDirty}
-              scope={workspace.scope.id}
-              csrfToken={csrfToken}
-              canRun={workspace.permissions.includes("generator.run")}
-              canRead={workspace.permissions.includes("draft.read")}
-              canManage={workspace.permissions.includes("catalog.manage")}
-              onExpired={onExpired}
-              onOpenDraft={(id) => {
-                setEditorDraftId(id);
-                setView("editor");
-              }}
-            />
-          ) : view === "editor" ? (
-            <EditorPage
-              initialMode="week"
-              onOpenVersion={(id) => {
-                setVersionFocus(id);
-                setView("versions");
-              }}
-              initialDraftId={editorDraftId}
-              scope={workspace.scope.id}
-              csrfToken={csrfToken}
-              canRead={workspace.permissions.includes("draft.read")}
-              canEdit={workspace.permissions.includes("draft.edit")}
-              canManageRooms={workspace.permissions.includes("catalog.manage")}
-              onExpired={onExpired}
-            />
-          ) : view === "calendar" ? (
-            <CalendarPage
-              scope={workspace.scope.id}
-              csrfToken={csrfToken}
-              canWrite={workspace.permissions.includes("calendar.manage")}
-              onExpired={onExpired}
-            />
-          ) : view === "import" ? (
-            <ImportPage
-              scope={workspace.scope.id}
-              csrfToken={csrfToken}
-              canWrite={workspace.permissions.includes("import.write")}
-              onExpired={onExpired}
-            />
-          ) : (
-            <>
-              <WorkbenchHome
+          <Fragment key={visit}>
+            {view === "accounts" ? (
+              <Suspense fallback={<p role="status">{jm.loading}</p>}>
+                <AccountsPage
+                  scope={workspace.scope.id}
+                  csrfToken={csrfToken}
+                  onExpired={onExpired}
+                  onDirtyChange={setPlanningDirty}
+                />
+              </Suspense>
+            ) : view === "password" ? (
+              <div className="journal-page">
+                <PageHeading
+                  id="password-title"
+                  eyebrow={wb.account}
+                  title={pw.title}
+                  description={user.email}
+                />
+                <PasswordForm
+                  csrfToken={csrfToken}
+                  onChanged={onSessionChanged}
+                  onExpired={onExpired}
+                />
+              </div>
+            ) : view === "courses" ? (
+              <Suspense fallback={<p role="status">{jm.loading}</p>}>
+                <CoursesPage
+                  scope={workspace.scope.id}
+                  initialFocus={
+                    params.course && params.task
+                      ? {
+                          course: params.course,
+                          task: params.task,
+                          submission: params.submission ?? "",
+                        }
+                      : undefined
+                  }
+                  csrfToken={csrfToken}
+                  onExpired={onExpired}
+                  onDirtyChange={setPlanningDirty}
+                />
+              </Suspense>
+            ) : view === "journal-setup" ? (
+              <Suspense fallback={<p role="status">{jm.loading}</p>}>
+                <JournalSetupPage
+                  key={workspace.scope.id}
+                  scope={workspace.scope.id}
+                  csrfToken={csrfToken}
+                  onExpired={onExpired}
+                  onDirtyChange={setPlanningDirty}
+                />
+              </Suspense>
+            ) : view === "journals" || view === "study-profile" ? (
+              <Suspense fallback={<p role="status">{jm.loading}</p>}>
+                <JournalReadPage
+                  scope={workspace.scope.id}
+                  personal={view === "study-profile"}
+                  initialDate={params.date ?? ""}
+                  initialJournalId={params.journal}
+                  initialLessonId={params.lesson}
+                  initialEvent={
+                    !params.lesson &&
+                    agendaEvent.current?.journal === params.journal
+                      ? agendaEvent.current?.event
+                      : undefined
+                  }
+                  onSchedule={() => setView("publications")}
+                  onExpired={onExpired}
+                  csrfToken={csrfToken}
+                  onDirtyChange={setPlanningDirty}
+                />
+              </Suspense>
+            ) : view === "subjects" ? (
+              <SubjectsPage
                 workspace={workspace}
-                onOpenSubject={(key) => {
-                  setSubjectFocus(key);
-                  setSubjectVisit((value) => value + 1);
-                  setView("subjects");
-                }}
-                onNavigate={setView}
-                onOpenJournalDate={(date) => {
-                  setView("journals");
-                  setJournalDate(date);
-                }}
-                onOpenTask={(course, task, submission) => {
-                  setView("courses");
-                  setTaskFocus({ course, task, submission });
-                }}
-                onOpenLesson={(journal, lesson) => {
-                  setView("journals");
-                  setLessonFocus({ journal, lesson });
-                }}
-                onOpenAgendaLesson={(journal, event) => {
-                  setView("journals");
-                  setLessonFocus({ journal, event });
-                }}
                 onExpired={onExpired}
-                onOpenDraft={(id) => {
-                  setEditorDraftId(id);
-                  setView("editor");
-                }}
-                onOpenPublication={(id, date, group) => {
-                  setPublicationGroup(group);
-                  setPublicationFocus(id);
-                  setPublicationDate(date);
-                  setView("publications");
-                }}
+                initialSubjectKey={params.subject ?? ""}
+                onOpenPublication={(id, date, group) =>
+                  setView("publications", { id, date, group })
+                }
               />
-              <details className="account-disclosure">
-                <summary>{wb.account}</summary>
-                <p>
-                  {user.email} · {t.secureSession}
-                </p>
-                <div className="workspace-columns">
-                  <section
-                    className="panel permissions-panel"
-                    aria-labelledby="permissions-title"
+            ) : view === "versions" ? (
+              <VersionsPage
+                initialVersionId={params.version}
+                onSelectedVersion={(id) => updateParams({ version: id })}
+                scope={workspace.scope.id}
+                userId={user.id}
+                csrfToken={csrfToken}
+                canSubmit={workspace.permissions.includes("draft.submit")}
+                canApprove={workspace.permissions.includes("draft.approve")}
+                canReject={workspace.permissions.includes("draft.reject")}
+                canPublish={workspace.permissions.includes("draft.publish")}
+                canEdit={workspace.permissions.includes("draft.edit")}
+                onExpired={onExpired}
+                onDirtyChange={setPlanningDirty}
+                onOpenDraft={(id) => setView("editor", { draft: id })}
+              />
+            ) : view === "publications" ? (
+              <PublicationsPage
+                initialMode="week"
+                initialPublicationId={params.id}
+                initialDate={params.date}
+                initialResourceId={params.group ?? ""}
+                scope={workspace.scope.id}
+                onExpired={onExpired}
+              />
+            ) : view === "planning" ? (
+              <PlanningPage
+                onDirtyChange={setPlanningDirty}
+                scope={workspace.scope.id}
+                csrfToken={csrfToken}
+                canRun={workspace.permissions.includes("generator.run")}
+                canRead={workspace.permissions.includes("draft.read")}
+                canManage={workspace.permissions.includes("catalog.manage")}
+                onExpired={onExpired}
+                onOpenDraft={(id) => setView("editor", { draft: id })}
+              />
+            ) : view === "editor" ? (
+              <EditorPage
+                initialMode="week"
+                onOpenVersion={(id) => setView("versions", { version: id })}
+                initialDraftId={params.draft}
+                scope={workspace.scope.id}
+                csrfToken={csrfToken}
+                canRead={workspace.permissions.includes("draft.read")}
+                canEdit={workspace.permissions.includes("draft.edit")}
+                canManageRooms={workspace.permissions.includes(
+                  "catalog.manage",
+                )}
+                onExpired={onExpired}
+              />
+            ) : view === "calendar" ? (
+              <CalendarPage
+                scope={workspace.scope.id}
+                csrfToken={csrfToken}
+                canWrite={workspace.permissions.includes("calendar.manage")}
+                onExpired={onExpired}
+              />
+            ) : view === "import" ? (
+              <ImportPage
+                scope={workspace.scope.id}
+                csrfToken={csrfToken}
+                canWrite={workspace.permissions.includes("import.write")}
+                onExpired={onExpired}
+              />
+            ) : (
+              <>
+                <WorkbenchHome
+                  workspace={workspace}
+                  onOpenSubject={(key) => setView("subjects", { subject: key })}
+                  onNavigate={(next) => setView(next)}
+                  onOpenJournalDate={(date) => setView("journals", { date })}
+                  onOpenTask={(course, task, submission) =>
+                    setView("courses", { course, task, submission })
+                  }
+                  onOpenLesson={(journal, lesson) =>
+                    setView("journals", { journal, lesson })
+                  }
+                  onOpenAgendaLesson={(journal, event) => {
+                    agendaEvent.current = { journal, event };
+                    setView("journals", { journal });
+                  }}
+                  onExpired={onExpired}
+                  onOpenDraft={(id) => setView("editor", { draft: id })}
+                  onOpenPublication={(id, date, group) =>
+                    setView("publications", { id, date, group })
+                  }
+                />
+                <details className="account-disclosure">
+                  <summary>{wb.account}</summary>
+                  <p>
+                    {user.email} · {t.secureSession}
+                  </p>
+                  <button
+                    className="button button-quiet"
+                    onClick={() => setView("password")}
                   >
-                    <div className="panel-heading">
-                      <span className="panel-icon">
-                        <Icon name="lock" size={21} />
-                      </span>
-                      <div>
-                        <h2 id="permissions-title">{t.accessTitle}</h2>
-                        <p>{t.accessDescription}</p>
+                    <Icon name="lock" size={18} />
+                    {pw.open}
+                  </button>
+                  <div className="workspace-columns">
+                    <section
+                      className="panel permissions-panel"
+                      aria-labelledby="permissions-title"
+                    >
+                      <div className="panel-heading">
+                        <span className="panel-icon">
+                          <Icon name="lock" size={21} />
+                        </span>
+                        <div>
+                          <h2 id="permissions-title">{t.accessTitle}</h2>
+                          <p>{t.accessDescription}</p>
+                        </div>
                       </div>
-                    </div>
-                    {workspace.permissions.length > 0 ? (
-                      <ul className="permission-list">
-                        {workspace.permissions.map((permission) => (
-                          <li key={permission}>
-                            <span className="permission-check">
-                              <Icon name="check" size={15} />
-                            </span>
-                            <span>
-                              {permissionNames[permission] ??
-                                t.unknownPermission}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p className="empty-message">{t.noPermissions}</p>
-                    )}
-                    <div className="panel-footnote">
-                      <Icon name="lock" size={14} />
-                      {t.secureSession}
-                    </div>
-                  </section>
-                  <div className="right-column">
-                    <section className="panel stage-panel">
-                      <span className="mini-kicker">{t.stageLabel}</span>
-                      <h2>{t.currentStageTitle}</h2>
-                      <ul className="stage-list">
-                        {t.currentStageItems.map((item) => (
-                          <li key={item}>
-                            <Icon name="check" size={17} />
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                    <section className="next-step">
-                      <span className="next-step-icon">
-                        <Icon name={isReader ? "calendar" : "file"} size={22} />
-                      </span>
-                      <div>
-                        <h2>
-                          {isReader ? t.noPublishedTitle : t.nextStepTitle}
-                        </h2>
-                        <p>{nextDescription}</p>
-                        {isReader ? (
-                          <button
-                            className="button button-quiet"
-                            onClick={() => setView("publications")}
-                          >
-                            {vm.publication}
-                          </button>
-                        ) : (
-                          <span className="upcoming-label">
-                            <Icon name="clock" size={14} />
-                            {t.export} · {t.upcoming}
-                          </span>
-                        )}
+                      {workspace.permissions.length > 0 ? (
+                        <ul className="permission-list">
+                          {workspace.permissions.map((permission) => (
+                            <li key={permission}>
+                              <span className="permission-check">
+                                <Icon name="check" size={15} />
+                              </span>
+                              <span>
+                                {permissionNames[permission] ??
+                                  t.unknownPermission}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="empty-message">{t.noPermissions}</p>
+                      )}
+                      <div className="panel-footnote">
+                        <Icon name="lock" size={14} />
+                        {t.secureSession}
                       </div>
                     </section>
+                    <div className="right-column">
+                      <section className="panel stage-panel">
+                        <span className="mini-kicker">{t.stageLabel}</span>
+                        <h2>{t.currentStageTitle}</h2>
+                        <ul className="stage-list">
+                          {t.currentStageItems.map((item) => (
+                            <li key={item}>
+                              <Icon name="check" size={17} />
+                              <span>{item}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                      <section className="next-step">
+                        <span className="next-step-icon">
+                          <Icon
+                            name={isReader ? "calendar" : "file"}
+                            size={22}
+                          />
+                        </span>
+                        <div>
+                          <h2>
+                            {isReader ? t.noPublishedTitle : t.nextStepTitle}
+                          </h2>
+                          <p>{nextDescription}</p>
+                          {isReader ? (
+                            <button
+                              className="button button-quiet"
+                              onClick={() => setView("publications")}
+                            >
+                              {vm.publication}
+                            </button>
+                          ) : (
+                            <span className="upcoming-label">
+                              <Icon name="clock" size={14} />
+                              {t.export} · {t.upcoming}
+                            </span>
+                          )}
+                        </div>
+                      </section>
+                    </div>
                   </div>
-                </div>
-              </details>
-            </>
-          )}
+                </details>
+              </>
+            )}
+          </Fragment>
         </main>
       </div>
     </div>
   );
+}
+
+// Changes whenever the account, scope or a confirmed binding changes; the client then resets.
+function workspaceKey(user: User, workspace: Workspace) {
+  return JSON.stringify([
+    user.id,
+    workspace.scope.id,
+    user.grants
+      .filter((grant) => grant.scope_id === workspace.scope.id)
+      .map((grant) =>
+        JSON.stringify([
+          grant.role,
+          grant.group_id,
+          grant.teacher_id,
+          grant.student_id,
+        ]),
+      )
+      .sort(),
+  ]);
 }
 
 export function App() {
@@ -966,6 +1022,7 @@ export function App() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const shownKey = useRef("");
 
   const receiveSession = useCallback(async (result: Session) => {
     setSession(result);
@@ -974,8 +1031,19 @@ export function App() {
       setScreen("login");
       return;
     }
+    if (result.user.must_change_password) {
+      // Every other API refuses until the temporary password is replaced.
+      setWorkspace(null);
+      setScreen("password");
+      return;
+    }
     try {
       const loaded = await api.workspace(result.user.home_scope_id);
+      const key = workspaceKey(result.user, loaded);
+      // A changed account, scope or binding starts on the home page, not the previous URL.
+      if (shownKey.current && shownKey.current !== key)
+        window.history.replaceState(null, "", "/");
+      shownKey.current = key;
       setWorkspace(loaded);
       setError("");
       setNotice("");
@@ -1037,6 +1105,8 @@ export function App() {
       }
       setSession({ user: null, csrf_token: "" });
       setWorkspace(null);
+      // The next account must not land on the previous user's page.
+      window.history.replaceState(null, "", "/");
       await bootstrap();
     } catch (problem) {
       if (problem instanceof ApiError && problem.status === 401)
@@ -1087,23 +1157,32 @@ export function App() {
           }}
         />
       )}
+      {screen === "password" && (
+        <main id="main" className="state-screen">
+          <Brand />
+          <div className="password-required">
+            <h1>{pw.forcedTitle}</h1>
+            <p className="form-description">{pw.forcedBody}</p>
+            <PasswordForm
+              csrfToken={session.csrf_token}
+              temporary
+              onChanged={(result) => void receiveSession(result)}
+              onExpired={() => void bootstrap()}
+            />
+            <button
+              className="button button-quiet"
+              onClick={() => void logout()}
+              disabled={busy}
+            >
+              <Icon name="logout" size={18} />
+              {busy ? t.signingOut : t.signOut}
+            </button>
+          </div>
+        </main>
+      )}
       {screen === "workspace" && session.user && workspace && (
         <WorkspaceScreen
-          key={JSON.stringify([
-            session.user.id,
-            workspace.scope.id,
-            session.user.grants
-              .filter((grant) => grant.scope_id === workspace.scope.id)
-              .map((grant) =>
-                JSON.stringify([
-                  grant.role,
-                  grant.group_id,
-                  grant.teacher_id,
-                  grant.student_id,
-                ]),
-              )
-              .sort(),
-          ])}
+          key={workspaceKey(session.user, workspace)}
           user={session.user}
           workspace={workspace}
           onLogout={logout}
@@ -1111,6 +1190,7 @@ export function App() {
           error={error}
           csrfToken={session.csrf_token}
           onExpired={() => void bootstrap()}
+          onSessionChanged={setSession}
         />
       )}
     </>

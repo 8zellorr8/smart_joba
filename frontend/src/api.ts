@@ -14,6 +14,7 @@ export interface User {
   display_name: string;
   home_scope_id: string;
   grants: Grant[];
+  must_change_password?: boolean;
 }
 export interface Session {
   user: User | null;

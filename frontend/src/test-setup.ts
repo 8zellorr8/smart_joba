@@ -6,4 +6,6 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
+  // Routes live in the URL; every test starts on the home page.
+  window.history.replaceState(null, "", "/");
 });
