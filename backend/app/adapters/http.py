@@ -1,3 +1,6 @@
+import logging
+import time
+import traceback
 import uuid
 import re
 from fastapi import FastAPI, Request
@@ -44,6 +47,7 @@ from ..infrastructure.security import sign_csrf, valid_csrf
 
 SESSION_COOKIE = "smart_joba_session"
 CSRF_COOKIE = "smart_joba_csrf"
+log = logging.getLogger("oqujol.api")
 
 
 class LoginBody(BaseModel):
@@ -101,6 +105,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.headers["Cache-Control"] = "no-store"
         return response
 
+    # Registered last, so it wraps request_security and also sees its early rejections.
+    @app.middleware("http")
+    async def access_log(request: Request, call_next):
+        started, status = time.monotonic(), 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            return response
+        finally:
+            # Path only: query strings and bodies may carry personal data.
+            log.info("request id=%s method=%s path=%s status=%s ms=%d", getattr(request.state, "request_id", "-"),
+                     request.method, request.url.path, status, (time.monotonic() - started) * 1000)
+
+    def log_failure(request: Request, exc: Exception):
+        # Exception messages (e.g. DB constraint details) may contain personal data: log type and frames only.
+        log.error("failure id=%s type=%s\n%s", getattr(request.state, "request_id", "-"), type(exc).__name__,
+                  "".join(traceback.format_tb(exc.__traceback__)).rstrip())
+
     @app.exception_handler(ApiError)
     async def api_error(request: Request, exc: ApiError):
         return error_response(request, exc.code, exc.status, exc.params)
@@ -116,10 +138,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(SQLAlchemyError)
     async def database_error(request: Request, exc: SQLAlchemyError):
+        log_failure(request, exc)
         return error_response(request, "SERVICE_UNAVAILABLE", 503)
 
     @app.exception_handler(Exception)
     async def internal_error(request: Request, exc: Exception):
+        log_failure(request, exc)
         return error_response(request, "INTERNAL_ERROR", 500)
 
     @app.exception_handler(HTTPException)

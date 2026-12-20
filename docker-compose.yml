@@ -46,6 +46,35 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
 
+  # Daily pg_dump into ./backups on the host; copy that folder off the server too.
+  backup:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      PGHOST: db
+      PGUSER: smart_joba
+      PGPASSWORD: ${OQUJOL_DB_PASSWORD}
+      PGDATABASE: smart_joba
+      KEEP_DAYS: ${OQUJOL_BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          name=/backups/oqujol-$$(date -u +%Y%m%d-%H%M%S).dump
+          if pg_dump -Fc -f "$$name.partial" && mv "$$name.partial" "$$name"; then
+            echo "backup ok $$name"
+            # Prune only after a successful dump, so failing dumps never erase the last good copies.
+            find /backups -name 'oqujol-*.dump' -mtime +$$KEEP_DAYS -delete
+          else
+            echo "backup FAILED"; rm -f "$$name.partial"
+          fi
+          sleep 86400
+        done
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
   caddy:
     image: caddy:2
     restart: unless-stopped
