@@ -1,0 +1,64 @@
+# Network deployment: PostgreSQL, migrations + demo seed, API, solver worker and Caddy (HTTPS).
+# Required in .env: OQUJOL_DB_PASSWORD, OQUJOL_APP_SECRET. Optional: OQUJOL_DOMAIN (default localhost).
+x-app: &app
+  build: .
+  image: oqujol:local
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgresql+psycopg://smart_joba:${OQUJOL_DB_PASSWORD:?set OQUJOL_DB_PASSWORD in .env}@db:5432/smart_joba
+    APP_SECRET: ${OQUJOL_APP_SECRET:?set OQUJOL_APP_SECRET (32+ chars) in .env}
+    LOCAL_ONLY: "false"
+    COOKIE_SECURE: "true"
+    ALLOWED_ORIGINS: https://${OQUJOL_DOMAIN:-localhost}
+
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: smart_joba
+      POSTGRES_PASSWORD: ${OQUJOL_DB_PASSWORD}
+      POSTGRES_DB: smart_joba
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smart_joba -d smart_joba"]
+      interval: 3s
+      retries: 20
+
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["sh", "-c", "python -m alembic -c backend/alembic.ini upgrade head && python -m backend.app.seed"]
+    volumes:
+      - accounts:/app/.local
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    <<: *app
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "backend.app.worker"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    # localhost gets Caddy's internal certificate; a public domain gets Let's Encrypt automatically.
+    command: ["caddy", "reverse-proxy", "--from", "${OQUJOL_DOMAIN:-localhost}", "--to", "api:8000"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy:/data
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  accounts:
+  caddy:
