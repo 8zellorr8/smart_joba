@@ -23,6 +23,8 @@ from .journal_http import journal_router
 from .course_http import course_router
 from .task_http import task_router
 from .teacher_queue_http import teacher_queue_router
+from .account_http import account_router
+from ..application.accounts import AccountService
 from ..application.course_tasks import CourseTaskService
 from ..application.courses import CourseService, MAX_PDF_BYTES
 from ..application.journal_setup import JournalSetupService
@@ -48,12 +50,21 @@ from ..infrastructure.security import sign_csrf, valid_csrf
 SESSION_COOKIE = "smart_joba_session"
 CSRF_COOKIE = "smart_joba_csrf"
 log = logging.getLogger("oqujol.api")
+# Keep in sync with viewPaths in frontend/src/routes.ts.
+SPA_PAGES = frozenset({"subjects", "courses", "journal-setup", "journals", "study-profile", "import", "calendar",
+                       "editor", "planning", "versions", "publications", "accounts", "password"})
 
 
 class LoginBody(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=1, max_length=256, repr=False)
+
+
+class PasswordBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    current_password: str = Field(min_length=1, max_length=256, repr=False)
+    new_password: str = Field(min_length=1, max_length=256, repr=False)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -88,7 +99,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             editor_write = request.url.path.startswith(("/api/drafts/", "/api/rooms/", "/api/solver-jobs/", "/api/planning-contexts/", "/api/schedule-versions/")) or bool(re.fullmatch(r"/api/scopes/[^/]+/(solver-jobs|generation-preview)", request.url.path)) or bool(re.fullmatch(r"/api/scopes/[^/]+/(drafts|rooms)", request.url.path))
             journal_write = bool(re.fullmatch(r"/api/scopes/[^/]+/journal/(commands|lesson-commands|lesson-admin/commands)", request.url.path))
             course_write = re.fullmatch(r"/api/scopes/[^/]+/courses/.*", request.url.path)
-            if request.url.path.startswith("/api/auth/") or upload or request.url.path.startswith("/api/imports/") or calendar_write or editor_write or journal_write or course_write:
+            account_write = re.fullmatch(r"/api/scopes/[^/]+/accounts(/.*)?", request.url.path)
+            if request.url.path.startswith("/api/auth/") or account_write or upload or request.url.path.startswith("/api/imports/") or calendar_write or editor_write or journal_write or course_write:
                 limit = MAX_FILE_BYTES + 131072 if upload else (131072 if calendar_write or editor_write or journal_write else (65536 if request.url.path.startswith("/api/imports/") else 8192))
                 if course_write:
                     limit = MAX_PDF_BYTES + 65536 if request.url.path.endswith(("/materials", "/submissions")) else 131072
@@ -178,7 +190,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def session(request: Request):
         token = request.cookies.get(SESSION_COOKIE, "")
         with session_factory() as db:
-            user = auth.resolve(db, token)
+            # The session stays readable so the client can show the forced password change.
+            user = auth.resolve(db, token, allow_password_change=True)
             response = session_response(auth.user_dto(db, user) if user else None, token if user else "")
         if token and not user:
             response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=settings.cookie_secure, samesite="strict")
@@ -188,6 +201,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def login(body: LoginBody, request: Request):
         user, token = auth.login(body.email, body.password, request.client.host if request.client else "unknown", request.state.request_id, request.cookies.get(SESSION_COOKIE))
         return session_response(user, token, set_session=True)
+
+    @app.post("/api/auth/password", response_model=SessionDTO)
+    def change_password(body: PasswordBody, request: Request):
+        token = request.cookies.get(SESSION_COOKIE, "")
+        user = auth.change_password(token, body.current_password, body.new_password, request.client.host if request.client else "unknown", request.state.request_id)
+        return session_response(user, token)
 
     @app.post("/api/auth/logout", status_code=204)
     def logout(request: Request):
@@ -229,6 +248,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(lesson_router(lessons))
     app.include_router(teacher_queue_router(tasks, lessons))
     app.include_router(student_router(StudentResultsService(session_factory, auth)))
+    app.include_router(account_router(AccountService(session_factory, auth)))
 
     dist = ROOT / "frontend" / "dist"
     if (dist / "assets").is_dir():
@@ -246,5 +266,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (dist / "index.html").is_file():
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
         return JSONResponse({"status": "frontend_not_built", "stage": 6}, status_code=503)
+
+    @app.get("/{page}", include_in_schema=False)
+    def portal_page(page: str):
+        # Direct links and refreshes of portal sections serve the same single-page app.
+        if page not in SPA_PAGES:
+            raise HTTPException(status_code=404)
+        return index()
 
     return app
