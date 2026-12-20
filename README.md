@@ -46,6 +46,22 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1 start
 
 Откройте [Оқужол на этом компьютере](http://127.0.0.1:8000/). Подготовленные логины и пароли лежат в `.local/accounts.txt`. Скрипт использует отдельный локальный кластер PostgreSQL на порту 55432. Если PostgreSQL установлен в нестандартном месте, укажите путь к папке `bin` в `SMART_JOBA_PG_BIN` перед подготовкой.
 
+## Запуск в Docker (сеть колледжа или сервер)
+
+Нужен только Docker с Compose. В `.env` в корне задайте `OQUJOL_DB_PASSWORD` (URL-безопасные символы), `OQUJOL_APP_SECRET` (не короче 32 символов) и при необходимости `OQUJOL_DOMAIN` (см. `.env.example`). Затем выполните
+
+```powershell
+docker compose up -d --build
+```
+
+Портал откроется по `https://localhost` (или по вашему домену). Для `localhost` Caddy выдаёт собственный сертификат, поэтому браузер покажет предупреждение. Для публичного домена, направленного на сервер с открытыми портами 80 и 443, сертификат Let's Encrypt выпускается автоматически. Миграции и демонстрационные аккаунты подготавливаются при каждом запуске; повтор не меняет существующих аккаунтов. Посмотреть пароли демо-аккаунтов:
+
+```powershell
+docker compose run --rm --no-deps migrate cat .local/accounts.txt
+```
+
+Данные PostgreSQL хранятся в томе `pgdata`. Команда `docker compose down` их сохраняет, а `docker compose down -v` удаляет безвозвратно.
+
 ## Проверки и остановка
 
 ```powershell

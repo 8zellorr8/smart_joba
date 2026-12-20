@@ -1,0 +1,11 @@
+.git
+.github
+.env
+.env.*
+.local
+.venv
+**/node_modules
+**/__pycache__
+frontend/dist
+frontend/.npm-cache
+.npm-cache
